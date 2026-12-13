@@ -10,6 +10,13 @@ var SLUG_RE = /^[a-z0-9][a-z0-9-]{0,119}$/i;
 var HLS_EMBED = /^https:\/\/cdn\.dotanborito\.net\/play\/([0-9a-f]{32})$/i;
 var HLS_BASE = 'https://cdn.dotanborito.net/m3u8/';
 var COVER_BASE = 'https://cdn.hentaila.com/covers/';
+var MEDIA_URL = /\.(m3u8|mp4)(?:[?#]|$)/i;
+var BAD_MEDIA = /(?:preview|sample|trailer|sprite|thumb)/i;
+// Dominios de anuncios y de videos de prueba que nunca deben reproducirse.
+var AD_HOST = /(?:^|\.)(?:test-videos\.co\.uk|adtng\.com|novalepythons\.com|arkitedauber\.com|sxlzbz\.com|ccopyright\.org|googletagmanager\.com|googlesyndication\.com|doubleclick\.net|exoclick\.com|juicyads\.com|trafficjunky\.net|propellerads\.com|tsyndicate\.com|popads\.net|popcash\.net|mgid\.com|revcontent\.com|taboola\.com|outbrain\.com)$/i;
+// Cadena de servidores limpios: el CDN propio y, si falla, el MP4 de MP4Upload.
+// YourUpload exige su propio Referer; StreamWish/VidHide pegan anuncios dentro del video.
+var GOOD_SERVERS = ['VIP', 'MP4Upload'];
 
 function has(obj, key) {
   return Object.prototype.hasOwnProperty.call(obj, key);
@@ -101,6 +108,83 @@ function pickSource(embeds) {
     if (chosen) return chosen;
   }
   return null;
+}
+
+function safeHost(url) {
+  try {
+    var parsed = new URL(String(url));
+    return parsed.protocol === 'https:' ? parsed.hostname : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+function isMediaUrl(url) {
+  if (typeof url !== 'string' || !/^https:\/\//i.test(url) || !MEDIA_URL.test(url)) return false;
+  if (BAD_MEDIA.test(url)) return false;
+  var host = safeHost(url);
+  return !!host && !AD_HOST.test(host);
+}
+
+function resolveUrl(base, ref) {
+  try {
+    return new URL(String(ref), String(base)).href;
+  } catch (e) {
+    return '';
+  }
+}
+
+// De una lista de calidades HLS elige la de mayor BANDWIDTH.
+function bestVariant(text, baseUrl) {
+  var lines = String(text || '').split(/\r?\n/);
+  var best = '';
+  var bestBandwidth = -1;
+  for (var i = 0; i < lines.length; i++) {
+    var m = /#EXT-X-STREAM-INF:.*?BANDWIDTH=(\d+)/i.exec(lines[i]);
+    if (!m) continue;
+    var uri = '';
+    for (var j = i + 1; j < lines.length; j++) {
+      if (!lines[j]) continue;
+      if (lines[j].charAt(0) !== '#') {
+        uri = lines[j].trim();
+        break;
+      }
+    }
+    var bandwidth = parseInt(m[1], 10);
+    if (uri && bandwidth > bestBandwidth) {
+      bestBandwidth = bandwidth;
+      best = resolveUrl(baseUrl, uri);
+    }
+  }
+  return best;
+}
+
+// Todos los servidores que se pueden usar, en orden. Los embeds se abren ocultos y de ellos
+// se saca el video directo; los anuncios no llegan a verse.
+function parseServers(embeds) {
+  if (!embeds || typeof embeds !== 'object') return [];
+  var variants = ['SUB', 'LAT', 'DUB'];
+  var order = variants.concat(Object.keys(embeds));
+  var found = {};
+  for (var k = 0; k < order.length; k++) {
+    var list = embeds[order[k]];
+    if (!Array.isArray(list)) continue;
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item || typeof item.server !== 'string' || typeof item.url !== 'string') continue;
+      var name = item.server;
+      if (found[name] || GOOD_SERVERS.indexOf(name) === -1) continue;
+      if (name === 'VIP') {
+        var hls = m3u8Url(item.url);
+        if (hls) found[name] = { name: name, kind: 'direct', url: hls, label: '1080p' };
+      } else if (/^https:\/\//i.test(item.url)) {
+        found[name] = { name: name, kind: 'embed', embed: item.url };
+      }
+    }
+  }
+  var out = [];
+  for (var j = 0; j < GOOD_SERVERS.length; j++) if (found[GOOD_SERVERS[j]]) out.push(found[GOOD_SERVERS[j]]);
+  return out;
 }
 
 function cleanTitle(value) {
@@ -210,6 +294,7 @@ if (typeof module !== 'undefined') {
   module.exports = {
     ORIGIN_HOST: ORIGIN_HOST, unflatten: unflatten, decodeData: decodeData, toInt: toInt,
     isSlug: isSlug, coverUrl: coverUrl, m3u8Url: m3u8Url, pickSource: pickSource,
+    isMediaUrl: isMediaUrl, resolveUrl: resolveUrl, bestVariant: bestVariant, parseServers: parseServers,
     parseLatestEpisodes: parseLatestEpisodes, parseMediaList: parseMediaList,
     parseCatalog: parseCatalog, parseSeries: parseSeries, formatTime: formatTime, pickNext: pickNext
   };
@@ -278,9 +363,9 @@ function fetchEpisode(slug, number, done) {
   if (!isSlug(slug) || !n) return done('episodio no válido');
   getData('/media/' + encodeURIComponent(slug) + '/' + n + '/__data.json', function (error, data) {
     if (error) return done(error);
-    var source = pickSource(data && data.embeds);
-    if (!source) return done('sin fuente disponible');
-    done(null, source);
+    var sources = parseServers(data && data.embeds);
+    if (!sources.length) return done('sin fuente disponible');
+    done(null, sources);
   });
 }
 
@@ -375,6 +460,11 @@ function activate(node) {
 function buildUi() {
   document.documentElement.lang = 'es';
   var head = document.head || document.documentElement.insertBefore(el('head'), document.body);
+  // MP4Upload rechaza el video si llega con Referer de hentaila: la pagina no manda Referer.
+  var referrer = el('meta');
+  referrer.name = 'referrer';
+  referrer.content = 'no-referrer';
+  head.insertBefore(referrer, head.firstChild);
   var style = el('style');
   style.textContent = UI_CSS;
   head.appendChild(style);
@@ -680,8 +770,113 @@ function start() {
   showTab(TABS[0].kind, TABS[0].title);
 }
 
-// Reproductor propio: un <video> a pantalla completa con el HLS del CDN del sitio (1080p, sin anuncios).
-// Las teles Samsung reproducen HLS de forma nativa (incluido fMP4/#EXT-X-MAP desde Tizen 3.0).
+// Este archivo se ejecuta dentro del iframe oculto de un servidor (MP4Upload, StreamWish...).
+// Alli saca la direccion directa del video y se la pasa a la pagina principal; nunca se ve el iframe.
+var frameStarted = false;
+
+// Solo en un iframe hijo directo de la pagina del modulo (los anuncios van mas adentro).
+function isFrameTarget() {
+  return window !== window.top && window.parent === window.top;
+}
+
+function fakeWindow() {
+  return { closed: false, focus: function () {}, blur: function () {}, close: function () {}, location: {} };
+}
+
+function blockPopups() {
+  try {
+    Object.defineProperty(window, 'open', { get: function () { return fakeWindow; }, set: function () {} });
+    window.alert = function () {};
+    window.confirm = function () { return false; };
+    document.addEventListener('click', function (e) {
+      var link = e.target && e.target.closest ? e.target.closest('a[target]') : null;
+      if (link && !/^_(self|top|parent)$/i.test(link.getAttribute('target') || '')) e.preventDefault();
+    }, true);
+  } catch (e) {}
+}
+
+// Algunos reproductores meten "debugger" en bucle para frenar el depurador; se quita antes de correr.
+function defuseDebuggerTraps() {
+  try {
+    new MutationObserver(function (records) {
+      for (var i = 0; i < records.length; i++) {
+        for (var j = 0; j < records[i].addedNodes.length; j++) {
+          var node = records[i].addedNodes[j];
+          var script = node.nodeName === 'SCRIPT' ? node : node.parentNode;
+          if (script && script.nodeName === 'SCRIPT' && !script.src && /\bdebugger\b/.test(script.textContent)) {
+            script.textContent = script.textContent.replace(/\bdebugger\b/g, '');
+          }
+        }
+      }
+    }).observe(document, { childList: true, subtree: true });
+  } catch (e) {}
+}
+
+function startFrame() {
+  if (frameStarted) return;
+  frameStarted = true;
+  blockPopups();
+  defuseDebuggerTraps();
+
+  var done = false;
+  var parsing = false;
+
+  function post(url) {
+    if (done || !url) return;
+    done = true;
+    try { window.parent.postMessage({ __hla: 'media', url: url }, '*'); } catch (e) {}
+  }
+
+  function consider(raw) {
+    if (done || parsing) return;
+    var url;
+    try { url = new URL(String(raw), location.href).href; } catch (e) { return; }
+    if (!isMediaUrl(url)) return;
+    if (/\.m3u8(?:[?#]|$)/i.test(url)) {
+      // De la lista de calidades, la mejor; si no se puede leer, se manda tal cual.
+      parsing = true;
+      var xhr = new XMLHttpRequest();
+      xhr.open('GET', url, true);
+      xhr.timeout = 5000;
+      xhr.onload = function () {
+        parsing = false;
+        post(xhr.status === 200 ? (bestVariant(xhr.responseText, url) || url) : url);
+      };
+      xhr.onerror = xhr.ontimeout = function () { parsing = false; post(url); };
+      xhr.send();
+    } else {
+      post(url);
+    }
+  }
+
+  var open = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    consider(url);
+    return open.apply(this, arguments);
+  };
+  var realFetch = window.fetch;
+  if (realFetch) {
+    window.fetch = function (input) {
+      consider(typeof input === 'string' ? input : (input && input.url));
+      return realFetch.apply(this, arguments);
+    };
+  }
+
+  var scan = setInterval(function () {
+    if (done) {
+      clearInterval(scan);
+      return;
+    }
+    var nodes = document.querySelectorAll('video, source');
+    for (var i = 0; i < nodes.length; i++) {
+      var src = nodes[i].currentSrc || nodes[i].src || nodes[i].getAttribute('src');
+      if (src) consider(src);
+    }
+  }, 400);
+}
+
+// Reproductor propio: un <video> a pantalla completa. Intenta el servidor propio del sitio
+// (HLS 1080p) y, si no va, saca el MP4 de MP4Upload desde un iframe oculto (sin ver anuncios).
 var player = null;
 
 function openPlayer(item, onClose) {
@@ -695,50 +890,129 @@ function openPlayer(item, onClose) {
   document.body.appendChild(box);
 
   var p = player = {
-    box: box, video: video, hud: hud, source: null, item: item, onClose: onClose,
-    closed: false, hudTimer: null, retried: false, watchdog: null
+    box: box, video: video, hud: hud, item: item, onClose: onClose, sources: [], index: 0,
+    source: null, playing: false, closed: false, resume: 0, hudTimer: null, startTimer: null,
+    frame: null, frameTimer: null, onMessage: null
   };
 
-  video.addEventListener('error', function () { if (!p.closed) failed(p); });
+  video.addEventListener('error', function () { if (!p.closed) tryNext(p); }, false);
+  video.addEventListener('loadedmetadata', function () {
+    if (p.resume && isFinite(video.duration)) {
+      video.currentTime = Math.max(0, Math.min(video.duration - 1, p.resume));
+    }
+    p.resume = 0;
+  }, false);
   video.addEventListener('playing', function () {
-    clearTimeout(p.watchdog);
-    showHud(quality(p) + '  ·  OK: pausa  ·  ◀▶ 10 s  ·  ⏪⏩ 60 s  ·  ▲▼ 5 min  ·  Atrás: salir');
+    p.playing = true;
+    clearTimeout(p.startTimer);
+    showHud(playingLabel(p), false);
   }, false);
   video.addEventListener('ended', closePlayer);
-  // Si a los 30 s no hay ni metadatos, la tele no esta entendiendo el HLS: se avisa.
-  p.watchdog = setTimeout(function () {
-    if (!p.closed && p.video.readyState < 1) showHud('No arranca. Prueba otro episodio  ·  Atrás: volver', true);
-  }, 30000);
+
   showHud('Cargando…', true);
-  loadSource(p);
-}
-
-function quality(p) {
-  return p.source && p.source.label ? p.source.label : 'HD';
-}
-
-function loadSource(p) {
-  fetchEpisode(p.item.slug, p.item.number, function (error, source) {
+  fetchEpisode(item.slug, item.number, function (error, sources) {
     if (p.closed) return;
     if (error) return showHud('No se puede ver: ' + error + '  ·  Atrás: volver', true);
-    p.source = source;
-    p.video.src = source.url;
-    var promise = p.video.play();
-    if (promise && promise.catch) promise.catch(function () {
-      if (!p.closed) showHud('Pulsa OK para reproducir  ·  Atrás: volver', true);
-    });
+    p.sources = sources;
+    startSource(p, 0);
   });
 }
 
-// Un fallo puede ser pasajero: se piden otra vez los datos una vez. Si sigue, se avisa.
-function failed(p) {
-  if (p.retried) return showHud('No se puede reproducir en esta tele  ·  Atrás: volver', true);
-  p.retried = true;
-  loadSource(p);
+function quality(p) {
+  return p.video.videoHeight ? p.video.videoHeight + 'p' : (p.source && p.source.label ? p.source.label : 'HD');
+}
+
+function playingLabel(p) {
+  return (p.source ? p.source.name + ' · ' : '') + quality(p) +
+    '  ·  OK: pausa  ·  ◀▶ 10 s  ·  ⏪⏩ 60 s  ·  ▲▼ servidor  ·  Atrás: salir';
+}
+
+function startSource(p, index) {
+  if (p.closed) return;
+  if (index >= p.sources.length) return showHud('Ningún servidor ha funcionado  ·  Atrás: volver', true);
+  if (p.video.currentTime > 0) p.resume = p.video.currentTime;
+  stopCapture(p);
+  clearTimeout(p.startTimer);
+  p.index = index;
+  p.source = p.sources[index];
+  p.playing = false;
+  p.video.removeAttribute('src');
+  p.video.load();
+  showHud('Probando ' + p.source.name + ' (' + (index + 1) + '/' + p.sources.length + ')…', true);
+  if (p.source.kind === 'direct') beginPlayback(p, p.source.url);
+  else captureFrom(p, p.source.embed, function (url) {
+    if (p.closed) return;
+    if (!url) return tryNext(p);
+    beginPlayback(p, url);
+  });
+}
+
+function beginPlayback(p, url) {
+  p.video.src = url;
+  var promise = p.video.play();
+  if (promise && promise.catch) promise.catch(function () {
+    clearTimeout(p.startTimer);
+    if (!p.closed) showHud('Pulsa OK para reproducir  ·  Atrás: volver', true);
+  });
+  clearTimeout(p.startTimer);
+  p.startTimer = setTimeout(function () {
+    if (!p.closed && !p.playing) tryNext(p);
+  }, 20000);
+}
+
+function tryNext(p) {
+  startSource(p, p.index + 1);
+}
+
+// Cambio manual de servidor con ▲▼ (sin salir de la lista).
+function cycleSource(p, delta) {
+  var index = p.index + delta;
+  if (index < 0) return showHud('Primer servidor: ' + p.source.name, false);
+  if (index >= p.sources.length) return showHud('Último servidor: ' + p.source.name, false);
+  startSource(p, index);
+}
+
+// Iframe oculto: dentro corre este mismo modulo, saca el video directo y lo manda por postMessage.
+function captureFrom(p, embed, done) {
+  var frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
+  frame.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;border:0;';
+  frame.src = embed;
+  p.frame = frame;
+  var finished = false;
+
+  function finish(url) {
+    if (finished) return;
+    finished = true;
+    stopCapture(p);
+    done(url || '');
+  }
+
+  p.onMessage = function (event) {
+    if (event.source !== frame.contentWindow) return;
+    var data = event.data;
+    if (!data || data.__hla !== 'media' || !isMediaUrl(data.url)) return;
+    finish(data.url);
+  };
+  window.addEventListener('message', p.onMessage, false);
+  p.frameTimer = setTimeout(function () { finish(''); }, 15000);
+  document.body.appendChild(frame);
+}
+
+function stopCapture(p) {
+  clearTimeout(p.frameTimer);
+  p.frameTimer = null;
+  if (p.onMessage) {
+    window.removeEventListener('message', p.onMessage, false);
+    p.onMessage = null;
+  }
+  if (p.frame && p.frame.parentNode) p.frame.parentNode.removeChild(p.frame);
+  p.frame = null;
 }
 
 function showHud(text, keep) {
   var p = player;
+  if (!p) return;
   p.hud.textContent = text;
   p.hud.style.display = 'block';
   clearTimeout(p.hudTimer);
@@ -746,9 +1020,11 @@ function showHud(text, keep) {
 }
 
 function showStatus() {
-  var v = player.video;
+  var p = player;
+  if (!p) return;
+  var v = p.video;
   showHud((v.paused ? '❚❚  ' : '▶  ') + formatTime(v.currentTime) + ' / ' + formatTime(v.duration) +
-    '   ·   ' + quality(player), v.paused);
+    '   ·   ' + (p.source ? p.source.name + ' · ' : '') + quality(p), v.paused);
 }
 
 function seek(delta) {
@@ -763,7 +1039,8 @@ function closePlayer() {
   p.closed = true;
   player = null;
   clearTimeout(p.hudTimer);
-  clearTimeout(p.watchdog);
+  clearTimeout(p.startTimer);
+  stopCapture(p);
   // Soltar la fuente libera el descodificador de la tele y corta la descarga.
   p.video.removeAttribute('src');
   p.video.load();
@@ -773,8 +1050,9 @@ function closePlayer() {
 
 function onPlayerKey(code) {
   if (code === KEY.BACK || code === KEY.STOP || code === KEY.ESC) return closePlayer();
-  if (!player.source) return;
-  var v = player.video;
+  var p = player;
+  if (!p || !p.source) return;
+  var v = p.video;
   if (code === KEY.ENTER || code === KEY.PLAYPAUSE) {
     if (v.paused) v.play();
     else v.pause();
@@ -784,18 +1062,22 @@ function onPlayerKey(code) {
   else if (code === KEY.RIGHT) seek(10);
   else if (code === KEY.RW) seek(-60);
   else if (code === KEY.FF) seek(60);
-  else if (code === KEY.UP) seek(300);
-  else if (code === KEY.DOWN) seek(-300);
+  else if (code === KEY.UP) return cycleSource(p, 1);
+  else if (code === KEY.DOWN) return cycleSource(p, -1);
   showStatus();
 }
 
-// Solo actúa en la pagina vacia que abre el modulo (no en la interfaz de TizenBrew ni en iframes).
-if (window === window.top && ORIGIN_HOST.test(window.location.hostname) && window.location.pathname === '/robots.txt') {
-  // TizenBrew puede inyectar antes de que exista el documento.
-  (function wait() {
-    if (document.body && document.readyState !== 'loading') start();
-    else setTimeout(wait, 50);
-  })();
+// En la pagina del modulo se pinta la interfaz; en los iframes de servidores se saca el video.
+if (window === window.top) {
+  if (ORIGIN_HOST.test(window.location.hostname) && window.location.pathname === '/robots.txt') {
+    // TizenBrew puede inyectar antes de que exista el documento.
+    (function wait() {
+      if (document.body && document.readyState !== 'loading') start();
+      else setTimeout(wait, 50);
+    })();
+  }
+} else if (isFrameTarget()) {
+  startFrame();
 }
 
 })();

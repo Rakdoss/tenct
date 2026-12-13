@@ -1,9 +1,9 @@
 {
-  "name": "hentaila-tv",
+  "name": "tenct",
   "version": "0.1.0",
-  "description": "HentaiLA sin anuncios y con mando para Samsung TV (TizenBrew). +18.",
+  "description": "Visor con mando para Samsung TV (TizenBrew). +18.",
   "packageType": "mods",
-  "appName": "HentaiLA TV",
+  "appName": "Tenct",
   "websiteURL": "https://hentaila.com/robots.txt",
   "main": "dist/inject.js",
   "keys": [
