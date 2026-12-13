@@ -225,7 +225,7 @@ function get(url, done) {
     if (xhr.status === 200) done(null, xhr.responseText);
     else done('error ' + xhr.status);
   };
-  xhr.onerror = xhr.ontimeout = function () { done('sin conexion'); };
+  xhr.onerror = xhr.ontimeout = function () { done('sin conexión'); };
   xhr.send();
 }
 
@@ -233,7 +233,7 @@ function getData(url, done) {
   get(url, function (error, text) {
     if (error) return done(error);
     var data = decodeData(text);
-    if (!data) return done('respuesta no valida');
+    if (!data) return done('respuesta no válida');
     done(null, data);
   });
 }
@@ -264,7 +264,7 @@ function fetchCatalog(list, done) {
 }
 
 function fetchSeries(slug, done) {
-  if (!isSlug(slug)) return done('serie no valida');
+  if (!isSlug(slug)) return done('serie no válida');
   getData('/media/' + encodeURIComponent(slug) + '/__data.json', function (error, data) {
     if (error) return done(error);
     var series = parseSeries(data);
@@ -275,7 +275,7 @@ function fetchSeries(slug, done) {
 
 function fetchEpisode(slug, number, done) {
   var n = toInt(number);
-  if (!isSlug(slug) || !n) return done('episodio no valido');
+  if (!isSlug(slug) || !n) return done('episodio no válido');
   getData('/media/' + encodeURIComponent(slug) + '/' + n + '/__data.json', function (error, data) {
     if (error) return done(error);
     var source = pickSource(data && data.embeds);
@@ -293,16 +293,16 @@ var KEY = {
 var ARROWS = { 37: 'left', 38: 'up', 39: 'right', 40: 'down' };
 
 var TABS = [
-  { name: 'Ultimos', kind: 'episodes', title: 'Ultimos episodios' },
+  { name: 'Últimos', kind: 'episodes', title: 'Últimos episodios' },
   { name: 'Series', kind: 'seriesList', title: 'Series recientes' },
-  { name: 'Catalogo', kind: 'catalog', title: 'Catalogo' },
+  { name: 'Catálogo', kind: 'catalog', title: 'Catálogo' },
   { name: 'Destacados', kind: 'featured', title: 'Destacados' }
 ];
 var GENRES = [
   ['Tetonas', 'tetonas'], ['Anal', 'anal'], ['Ahegao', 'ahegao'], ['Escolares', 'escolares'],
   ['Casadas', 'casadas'], ['Milfs', 'milfs'], ['Incesto', 'incesto'], ['Harem', 'harem'],
   ['Netorare', 'netorare'], ['Romance', 'romance'], ['Vanilla', 'vanilla'], ['Futanari', 'futanari'],
-  ['Yuri', 'yuri'], ['3D', '3d'], ['Tentaculos', 'tentaculos'], ['Paizuri', 'paizuri']
+  ['Yuri', 'yuri'], ['3D', '3d'], ['Tentáculos', 'tentaculos'], ['Paizuri', 'paizuri']
 ];
 
 var UI_CSS = [
@@ -398,7 +398,7 @@ function buildUi() {
   GENRES.forEach(function (genre) {
     var node = chip(genre[0], function () {
       activate(node);
-      showCatalog({ genre: genre[1] }, genre[0] + ' · catalogo');
+      showCatalog({ genre: genre[1] }, genre[0] + ' · catálogo');
     });
     genres.appendChild(node);
   });
@@ -566,7 +566,7 @@ function renderSeries(series, opener, fallbackTitle) {
   for (var i = 0; i < series.episodes.length; i++) ui.episodes.appendChild(episodeChip(series, series.episodes[i]));
   ui.title.textContent = title + (series.episodes.length
     ? ' · ' + series.episodes.length + ' episodio' + (series.episodes.length === 1 ? '' : 's')
-    : ' · sin episodios todavia');
+    : ' · sin episodios todavía');
   ui.grid.style.display = 'none';
   ui.episodes.style.display = 'flex';
   if (ui.episodes.firstChild) focusNode(ui.episodes.firstChild);
@@ -702,12 +702,12 @@ function openPlayer(item, onClose) {
   video.addEventListener('error', function () { if (!p.closed) failed(p); });
   video.addEventListener('playing', function () {
     clearTimeout(p.watchdog);
-    showHud(quality(p) + '  ·  OK: pausa  ·  ◀▶ 10 s  ·  ⏪⏩ 60 s  ·  ▲▼ 5 min  ·  Atras: salir');
+    showHud(quality(p) + '  ·  OK: pausa  ·  ◀▶ 10 s  ·  ⏪⏩ 60 s  ·  ▲▼ 5 min  ·  Atrás: salir');
   }, false);
   video.addEventListener('ended', closePlayer);
   // Si a los 30 s no hay ni metadatos, la tele no esta entendiendo el HLS: se avisa.
   p.watchdog = setTimeout(function () {
-    if (!p.closed && p.video.readyState < 1) showHud('No arranca. Prueba otro episodio  ·  Atras: volver', true);
+    if (!p.closed && p.video.readyState < 1) showHud('No arranca. Prueba otro episodio  ·  Atrás: volver', true);
   }, 30000);
   showHud('Cargando…', true);
   loadSource(p);
@@ -720,17 +720,19 @@ function quality(p) {
 function loadSource(p) {
   fetchEpisode(p.item.slug, p.item.number, function (error, source) {
     if (p.closed) return;
-    if (error) return showHud('No se puede ver: ' + error + '  ·  Atras: volver', true);
+    if (error) return showHud('No se puede ver: ' + error + '  ·  Atrás: volver', true);
     p.source = source;
     p.video.src = source.url;
     var promise = p.video.play();
-    if (promise && promise.catch) promise.catch(function () {});
+    if (promise && promise.catch) promise.catch(function () {
+      if (!p.closed) showHud('Pulsa OK para reproducir  ·  Atrás: volver', true);
+    });
   });
 }
 
 // Un fallo puede ser pasajero: se piden otra vez los datos una vez. Si sigue, se avisa.
 function failed(p) {
-  if (p.retried) return showHud('No se puede reproducir en esta tele  ·  Atras: volver', true);
+  if (p.retried) return showHud('No se puede reproducir en esta tele  ·  Atrás: volver', true);
   p.retried = true;
   loadSource(p);
 }
