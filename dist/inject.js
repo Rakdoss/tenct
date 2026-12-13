@@ -468,7 +468,7 @@ function buildUi() {
   var style = el('style');
   style.textContent = UI_CSS;
   head.appendChild(style);
-  document.title = 'HentaiLA TV';
+  document.title = 'Tenct';
   document.body.removeAttribute('style');
   document.body.textContent = '';
 
