@@ -1098,14 +1098,184 @@ function onPlayerKey(code, repeat) {
   showStatus();
 }
 
-// En la pagina del modulo se pinta la interfaz; en los iframes de servidores se saca el video.
+// Paginas reales del sitio (ficha, catalogo, episodio...). El navegador de la tele no mueve
+// el foco solo: las flechas eligen un enlace o boton, OK lo abre y Atras vuelve, como en el menu.
+var SITE_FOCUSABLE = 'a[href], button, input:not([type=hidden]), select, textarea, [data-tv]';
+var siteStarted = false;
+
+function siteShown(node) {
+  var r = node.getBoundingClientRect();
+  if (r.width < 4 || r.height < 4) return false;
+  if (r.right < 0 || r.left > window.innerWidth) return false;
+  var style = window.getComputedStyle(node);
+  return style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0';
+}
+
+// Enlaces de anuncios fuera: no deben poder seleccionarse (se abririan con OK).
+function siteUsable(node) {
+  if (!siteShown(node)) return false;
+  if (node.disabled || node.getAttribute('aria-disabled') === 'true') return false;
+  if (node.tagName === 'A') {
+    var href = node.getAttribute('href') || '';
+    if (!href || href === '#' || /^javascript:/i.test(href)) return false;
+    var host = safeHost(node.href);
+    if (host && AD_HOST.test(host)) return false;
+  }
+  return true;
+}
+
+function siteFocusables() {
+  var list = document.querySelectorAll(SITE_FOCUSABLE);
+  var out = [];
+  for (var i = 0; i < list.length; i++) if (siteUsable(list[i])) out.push(list[i]);
+  return out;
+}
+
+function siteRing() {
+  var ring = document.getElementById('tv-ring');
+  if (!ring && document.body) {
+    ring = document.createElement('div');
+    ring.id = 'tv-ring';
+    document.body.appendChild(ring);
+  }
+  return ring;
+}
+
+function drawSiteRing() {
+  var ring = siteRing();
+  if (!ring) return;
+  var node = document.activeElement;
+  if (!node || node === document.body || node === document.documentElement) {
+    ring.style.display = 'none';
+    return;
+  }
+  var r = node.getBoundingClientRect();
+  ring.style.cssText = 'display:block;left:' + (r.left - 6) + 'px;top:' + (r.top - 6) + 'px;width:' +
+    (r.width + 12) + 'px;height:' + (r.height + 12) + 'px';
+}
+
+function siteFocus(node) {
+  if (!node) return;
+  node.focus();
+  var r = node.getBoundingClientRect();
+  if (r.top < 120 || r.bottom > window.innerHeight - 60) {
+    window.scrollBy(0, r.top + r.height / 2 - window.innerHeight / 2);
+  }
+  drawSiteRing();
+}
+
+// Primero un enlace a una serie/episodio (lo util), despues cualquier cosa enfocable.
+function siteFirst() {
+  var main = document.querySelector('main') || document.body;
+  var media = main ? main.querySelector('a[href^="/media/"]') : null;
+  if (media && siteUsable(media)) return media;
+  var all = siteFocusables();
+  return all.length ? all[0] : null;
+}
+
+function focusSiteStart(tries) {
+  var active = document.activeElement;
+  // Un iframe (el reproductor del sitio, un anuncio) se queda el teclado: se recupera el foco.
+  if (active && active !== document.body && active !== document.documentElement && active.tagName !== 'IFRAME') return;
+  var first = siteFirst();
+  if (first) siteFocus(first);
+  else if (tries > 0) setTimeout(function () { focusSiteStart(tries - 1); }, 500);
+}
+
+function followSiteFocus() {
+  var later = function () { setTimeout(drawSiteRing, 0); };
+  document.addEventListener('focusin', later, true);
+  document.addEventListener('focusout', later, true);
+  window.addEventListener('scroll', drawSiteRing, true);
+  window.addEventListener('resize', drawSiteRing);
+  // Imagenes y contenido que cargan tarde mueven lo seleccionado sin avisar.
+  setInterval(function () {
+    if (document.activeElement && document.activeElement.tagName === 'IFRAME') focusSiteStart(0);
+    drawSiteRing();
+  }, 500);
+}
+
+function moveSiteFocus(dir) {
+  var all = siteFocusables();
+  var active = document.activeElement;
+  if (!active || all.indexOf(active) === -1) {
+    siteFocus(siteFirst());
+    return;
+  }
+  var others = [];
+  var rects = [];
+  for (var i = 0; i < all.length; i++) {
+    if (all[i] === active) continue;
+    others.push(all[i]);
+    rects.push(all[i].getBoundingClientRect());
+  }
+  var index = pickNext(active.getBoundingClientRect(), rects, dir);
+  if (index >= 0) siteFocus(others[index]);
+  else if (dir === 'up' || dir === 'down') window.scrollBy(0, dir === 'up' ? -320 : 320);
+}
+
+function onSiteKey(e) {
+  var code = e.keyCode;
+  var active = document.activeElement;
+  var typing = !!active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA');
+  if (code === KEY.BACK || code === KEY.ESC) {
+    e.preventDefault();
+    if (typing) active.blur();
+    else window.history.back();
+    return;
+  }
+  var dir = ARROWS[code];
+  if (dir) {
+    // Dentro de un campo con texto, izquierda/derecha mueven el cursor.
+    if (typing && active.value && (dir === 'left' || dir === 'right')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    moveSiteFocus(dir);
+    return;
+  }
+  if (code === KEY.ENTER) {
+    if (typing) return;
+    if (active && active !== document.body && active.click) {
+      e.preventDefault();
+      e.stopPropagation();
+      active.click();
+      // Tras abrir otra pagina, deja algo seleccionado para seguir con el mando.
+      setTimeout(function () { focusSiteStart(10); }, 800);
+    }
+  }
+}
+
+function startSite() {
+  if (siteStarted) return;
+  siteStarted = true;
+  var style = document.createElement('style');
+  style.textContent = '*:focus{outline:none !important}' +
+    '#tv-ring{position:fixed;display:none;pointer-events:none;border:5px solid #ffb300;' +
+    'border-radius:10px;box-sizing:border-box;box-shadow:0 0 0 2px #000,0 0 18px 4px rgba(255,179,0,.7);' +
+    'z-index:2147483647}' +
+    'iframe[title^="Ads"],iframe[src*="adtng.com"],a[href*="adtng.com"],ins.adsbygoogle{display:none !important}';
+  (document.head || document.documentElement).appendChild(style);
+  document.addEventListener('keydown', onSiteKey, true);
+  followSiteFocus();
+  setTimeout(function () { focusSiteStart(20); }, 400);
+}
+
+// En la pagina del modulo se pinta la interfaz; en el resto del sitio, el mando mueve el foco;
+// en los iframes de servidores se saca el video.
 if (window === window.top) {
-  if (ORIGIN_HOST.test(window.location.hostname) && window.location.pathname === '/robots.txt') {
-    // TizenBrew puede inyectar antes de que exista el documento.
-    (function wait() {
-      if (document.body && document.readyState !== 'loading') start();
-      else setTimeout(wait, 50);
-    })();
+  if (ORIGIN_HOST.test(window.location.hostname)) {
+    if (window.location.pathname === '/robots.txt') {
+      // TizenBrew puede inyectar antes de que exista el documento.
+      (function wait() {
+        if (document.body && document.readyState !== 'loading') start();
+        else setTimeout(wait, 50);
+      })();
+    } else {
+      (function waitSite() {
+        if (document.body) startSite();
+        else setTimeout(waitSite, 50);
+      })();
+    }
   }
 } else if (isFrameTarget()) {
   startFrame();
