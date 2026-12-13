@@ -95,6 +95,18 @@ function parseEpisodePath(path) {
   return number ? { slug: m[1].toLowerCase(), number: number } : null;
 }
 
+// Los episodios elegidos en la web real se ven en la pagina limpia del modulo, igual que desde
+// la portada: encima de la web (con sus videos de anuncios) la tele deja la imagen en negro.
+function watchUrl(slug, number) {
+  var n = toInt(number);
+  return isSlug(slug) && n ? '/robots.txt#ver/' + slug + '/' + n : '';
+}
+
+function parseWatchHash(hash) {
+  var text = String(hash || '');
+  return text.indexOf('#ver/') === 0 ? parseEpisodePath('/media/' + text.slice(5)) : null;
+}
+
 // El reproductor propio del sitio recibe .../play/<hash> y saca el HLS de .../m3u8/<hash>.
 function m3u8Url(embedUrl) {
   var m = HLS_EMBED.exec(String(embedUrl || ''));
@@ -307,6 +319,7 @@ if (typeof module !== 'undefined') {
   module.exports = {
     ORIGIN_HOST: ORIGIN_HOST, unflatten: unflatten, decodeData: decodeData, toInt: toInt,
     isSlug: isSlug, coverUrl: coverUrl, seriesUrl: seriesUrl, parseEpisodePath: parseEpisodePath,
+    watchUrl: watchUrl, parseWatchHash: parseWatchHash,
     m3u8Url: m3u8Url, pickSource: pickSource,
     isMediaUrl: isMediaUrl, resolveUrl: resolveUrl, bestVariant: bestVariant, parseServers: parseServers,
     parseLatestEpisodes: parseLatestEpisodes, parseMediaList: parseMediaList,
@@ -739,6 +752,7 @@ function submitSearch() {
 
 function onKey(e) {
   var code = e.keyCode;
+  if (ui.leaving) return e.preventDefault();
   if (player) {
     e.preventDefault();
     onPlayerKey(code, e.repeat);
@@ -774,12 +788,24 @@ function onKey(e) {
   }
 }
 
+// Episodio pedido desde la web real: solo el reproductor, y al cerrarlo se vuelve alli.
+function startWatch(episode) {
+  openPlayer({ slug: episode.slug, number: episode.number, fromSite: true },
+    function () {
+      // La tele tarda en volver: otro Atras mientras tanto saltaria una pagina de mas.
+      ui.leaving = true;
+      window.history.back();
+    });
+}
+
 function start() {
   buildUi();
   document.addEventListener('keydown', onKey, true);
   document.addEventListener('visibilitychange', function () {
     if (document.hidden && player) player.video.pause();
   });
+  var episode = parseWatchHash(window.location.hash);
+  if (episode) return startWatch(episode);
   activate(ui.tabs[0]);
   showTab(TABS[0].kind, TABS[0].title);
 }
@@ -892,27 +918,8 @@ function startFrame() {
 // Reproductor propio: un <video> a pantalla completa. Intenta el servidor propio del sitio
 // (HLS 1080p) y, si no va, saca el MP4 de MP4Upload desde un iframe oculto (sin ver anuncios).
 var player = null;
-var playerCssReady = false;
-
-// La pagina real del sitio no trae el CSS del reproductor; se anade solo al abrirlo.
-function ensurePlayerCss() {
-  if (playerCssReady || !document.head) return;
-  playerCssReady = true;
-  var style = document.createElement('style');
-  style.textContent = '#tv-player{position:fixed;top:0;left:0;width:100vw;height:100vh;' +
-    'background:#000;z-index:2147483647}#tv-player video{width:100%;height:100%}' +
-    '#tv-hud{position:absolute;left:4%;right:4%;bottom:6%;padding:1vw 1.5vw;font-size:1.5vw;' +
-    'text-align:center;background:rgba(0,0,0,.75);border-radius:.6vw;color:#fff}';
-  document.head.appendChild(style);
-}
 
 function openPlayer(item, onClose) {
-  ensurePlayerCss();
-  // La web real puede tener un video de anuncio detras: se para para que no suene.
-  var others = document.getElementsByTagName('video');
-  for (var i = 0; i < others.length; i++) {
-    try { others[i].pause(); others[i].muted = true; } catch (e) {}
-  }
   var box = el('div', 'tv-player');
   var video = document.createElement('video');
   var hud = el('div', 'tv-hud');
@@ -967,6 +974,8 @@ function playingLabel(p) {
 // Sale del reproductor y abre la ficha de la serie en la web (mismo origen).
 // Se puede con el botón azul o manteniendo OK (por si el mando no tiene colores).
 function openSite(p) {
+  // Si se vino de la web, cerrar ya devuelve a la pagina de la que se partio.
+  if (p.item.fromSite) return closePlayer();
   var url = seriesUrl(p.item.slug);
   if (!url) return showHud('No se puede abrir la ficha  ·  Atrás: volver', true);
   window.location.href = url;
@@ -1131,6 +1140,8 @@ function onPlayerKey(code, repeat) {
 // el foco solo: las flechas eligen un enlace o boton, OK lo abre y Atras vuelve, como en el menu.
 var SITE_FOCUSABLE = 'a[href], button, input:not([type=hidden]), select, textarea, [data-tv]';
 var siteStarted = false;
+var RETURN_KEY = 'hla-volver';
+var returnHref = '';
 
 function siteShown(node) {
   var r = node.getBoundingClientRect();
@@ -1174,7 +1185,7 @@ function drawSiteRing() {
   var ring = siteRing();
   if (!ring) return;
   var node = document.activeElement;
-  if (player || !node || node === document.body || node === document.documentElement) {
+  if (!node || node === document.body || node === document.documentElement) {
     ring.style.display = 'none';
     return;
   }
@@ -1206,9 +1217,11 @@ function focusSiteStart(tries) {
   var active = document.activeElement;
   // Un iframe (el reproductor del sitio, un anuncio) se queda el teclado: se recupera el foco.
   if (active && active !== document.body && active !== document.documentElement && active.tagName !== 'IFRAME') return;
-  var first = siteFirst();
-  if (first) siteFocus(first);
-  else if (tries > 0) setTimeout(function () { focusSiteStart(tries - 1); }, 500);
+  var first = siteReturn() || siteFirst();
+  if (first) {
+    returnHref = '';
+    siteFocus(first);
+  } else if (tries > 0) setTimeout(function () { focusSiteStart(tries - 1); }, 500);
 }
 
 function followSiteFocus() {
@@ -1219,7 +1232,7 @@ function followSiteFocus() {
   window.addEventListener('resize', drawSiteRing);
   // Imagenes y contenido que cargan tarde mueven lo seleccionado sin avisar.
   setInterval(function () {
-    if (!player && document.activeElement && document.activeElement.tagName === 'IFRAME') focusSiteStart(0);
+    if (document.activeElement && document.activeElement.tagName === 'IFRAME') focusSiteStart(0);
     drawSiteRing();
   }, 500);
 }
@@ -1251,25 +1264,31 @@ function siteEpisode(node) {
   return parseEpisodePath(path);
 }
 
+// Se recuerda el episodio para dejarlo seleccionado al volver.
 function openSiteEpisode(node, episode) {
-  var heading = document.querySelector('h1');
-  var title = cleanTitle(heading && heading.textContent) + ' · Episodio ' + episode.number;
-  openPlayer({ slug: episode.slug, number: episode.number, title: title }, function () {
-    if (node && node.parentNode && node.focus) {
-      node.focus();
-      drawSiteRing();
-    }
-    focusSiteStart(0);
-  });
+  try { window.sessionStorage.setItem(RETURN_KEY, node.getAttribute('href')); } catch (e) {}
+  window.location.href = watchUrl(episode.slug, episode.number);
+}
+
+// La marca vale solo para la pagina a la que se vuelve: se borra al leerla, se use o no.
+function takeReturn() {
+  try {
+    returnHref = window.sessionStorage.getItem(RETURN_KEY) || '';
+    window.sessionStorage.removeItem(RETURN_KEY);
+  } catch (e) {}
+}
+
+// El enlace del episodio del que se acaba de volver, si esta en la pagina.
+function siteReturn() {
+  if (!returnHref) return null;
+  var links = document.querySelectorAll('a[href]');
+  for (var i = 0; i < links.length; i++) {
+    if (links[i].getAttribute('href') === returnHref && siteUsable(links[i])) return links[i];
+  }
+  return null;
 }
 
 function onSiteKey(e) {
-  if (player) {
-    e.preventDefault();
-    e.stopPropagation();
-    onPlayerKey(e.keyCode, e.repeat);
-    return;
-  }
   var code = e.keyCode;
   var active = document.activeElement;
   var typing = !!active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA');
@@ -1308,6 +1327,7 @@ function onSiteKey(e) {
 function startSite() {
   if (siteStarted) return;
   siteStarted = true;
+  takeReturn();
   var style = document.createElement('style');
   style.textContent = '*:focus{outline:none !important}' +
     '#tv-ring{position:fixed;display:none;pointer-events:none;border:5px solid #ffb300;' +
