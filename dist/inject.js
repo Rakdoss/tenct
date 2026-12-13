@@ -732,7 +732,7 @@ function onKey(e) {
   var code = e.keyCode;
   if (player) {
     e.preventDefault();
-    onPlayerKey(code);
+    onPlayerKey(code, e.repeat);
     return;
   }
   var active = document.activeElement;
@@ -768,6 +768,10 @@ function onKey(e) {
 function start() {
   buildUi();
   document.addEventListener('keydown', onKey, true);
+  document.addEventListener('keyup', function (e) {
+    // Al soltar OK se cancela el atajo de "mantener para abrir la ficha".
+    if (player && e.keyCode === KEY.ENTER) clearTimeout(player.hold);
+  }, true);
   document.addEventListener('visibilitychange', function () {
     if (document.hidden && player) player.video.pause();
   });
@@ -897,7 +901,7 @@ function openPlayer(item, onClose) {
   var p = player = {
     box: box, video: video, hud: hud, item: item, onClose: onClose, sources: [], index: 0,
     source: null, playing: false, closed: false, resume: 0, hudTimer: null, startTimer: null,
-    frame: null, frameTimer: null, onMessage: null
+    frame: null, frameTimer: null, onMessage: null, hold: null
   };
 
   video.addEventListener('error', function () { if (!p.closed) tryNext(p); }, false);
@@ -929,14 +933,20 @@ function quality(p) {
 
 function playingLabel(p) {
   return (p.source ? p.source.name + ' · ' : '') + quality(p) +
-    '  ·  OK: pausa  ·  ◀▶ 10 s  ·  ⏪⏩ 60 s  ·  ▲▼ servidor  ·  Azul: ficha  ·  Atrás: salir';
+    '  ·  OK: pausa  ·  ◀▶ 10 s  ·  ⏪⏩ 60 s  ·  ▲▼ servidor  ·  Mantén OK: ficha  ·  Atrás: salir';
 }
 
 // Sale del reproductor y abre la ficha de la serie en la web (mismo origen).
+// Se puede con el botón azul o manteniendo OK (por si el mando no tiene colores).
 function openSite(p) {
   var url = seriesUrl(p.item.slug);
   if (!url) return showHud('No se puede abrir la ficha  ·  Atrás: volver', true);
   window.location.href = url;
+}
+
+function togglePlay(p) {
+  if (p.video.paused) p.video.play();
+  else p.video.pause();
 }
 
 function startSource(p, index) {
@@ -1036,7 +1046,8 @@ function showStatus() {
   if (!p) return;
   var v = p.video;
   showHud((v.paused ? '❚❚  ' : '▶  ') + formatTime(v.currentTime) + ' / ' + formatTime(v.duration) +
-    '   ·   ' + (p.source ? p.source.name + ' · ' : '') + quality(p), v.paused);
+    '   ·   ' + (p.source ? p.source.name + ' · ' : '') + quality(p) +
+    (v.paused ? '   ·   Mantén OK: ficha' : ''), v.paused);
 }
 
 function seek(delta) {
@@ -1052,6 +1063,7 @@ function closePlayer() {
   player = null;
   clearTimeout(p.hudTimer);
   clearTimeout(p.startTimer);
+  clearTimeout(p.hold);
   stopCapture(p);
   // Soltar la fuente libera el descodificador de la tele y corta la descarga.
   p.video.removeAttribute('src');
@@ -1060,15 +1072,21 @@ function closePlayer() {
   p.onClose();
 }
 
-function onPlayerKey(code) {
+function onPlayerKey(code, repeat) {
   if (code === KEY.BACK || code === KEY.STOP || code === KEY.ESC) return closePlayer();
   var p = player;
   if (!p || !p.source) return;
   if (code === KEY.BLUE) return openSite(p);
+  if (code !== KEY.ENTER) clearTimeout(p.hold);
   var v = p.video;
-  if (code === KEY.ENTER || code === KEY.PLAYPAUSE) {
-    if (v.paused) v.play();
-    else v.pause();
+  if (code === KEY.ENTER) {
+    // Tocar OK pausa; mantenerlo (sin soltar) abre la ficha en la web.
+    if (repeat) return;
+    togglePlay(p);
+    clearTimeout(p.hold);
+    p.hold = setTimeout(function () { if (player === p) openSite(p); }, 1200);
+  } else if (code === KEY.PLAYPAUSE) {
+    if (!repeat) togglePlay(p);
   } else if (code === KEY.PLAY) v.play();
   else if (code === KEY.PAUSE) v.pause();
   else if (code === KEY.LEFT) seek(-10);
