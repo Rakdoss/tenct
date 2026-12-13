@@ -87,6 +87,14 @@ function seriesUrl(slug) {
   return isSlug(slug) ? '/media/' + encodeURIComponent(slug) : '';
 }
 
+// /media/<slug>/<numero> -> { slug, number }; cualquier otra ruta, null.
+function parseEpisodePath(path) {
+  var m = /^\/media\/([a-z0-9][a-z0-9-]{0,119})\/(\d{1,6})\/?$/i.exec(String(path || ''));
+  if (!m) return null;
+  var number = toInt(m[2]);
+  return number ? { slug: m[1].toLowerCase(), number: number } : null;
+}
+
 // El reproductor propio del sitio recibe .../play/<hash> y saca el HLS de .../m3u8/<hash>.
 function m3u8Url(embedUrl) {
   var m = HLS_EMBED.exec(String(embedUrl || ''));
@@ -298,7 +306,8 @@ function pickNext(current, rects, dir) {
 if (typeof module !== 'undefined') {
   module.exports = {
     ORIGIN_HOST: ORIGIN_HOST, unflatten: unflatten, decodeData: decodeData, toInt: toInt,
-    isSlug: isSlug, coverUrl: coverUrl, seriesUrl: seriesUrl, m3u8Url: m3u8Url, pickSource: pickSource,
+    isSlug: isSlug, coverUrl: coverUrl, seriesUrl: seriesUrl, parseEpisodePath: parseEpisodePath,
+    m3u8Url: m3u8Url, pickSource: pickSource,
     isMediaUrl: isMediaUrl, resolveUrl: resolveUrl, bestVariant: bestVariant, parseServers: parseServers,
     parseLatestEpisodes: parseLatestEpisodes, parseMediaList: parseMediaList,
     parseCatalog: parseCatalog, parseSeries: parseSeries, formatTime: formatTime, pickNext: pickNext
@@ -768,10 +777,6 @@ function onKey(e) {
 function start() {
   buildUi();
   document.addEventListener('keydown', onKey, true);
-  document.addEventListener('keyup', function (e) {
-    // Al soltar OK se cancela el atajo de "mantener para abrir la ficha".
-    if (player && e.keyCode === KEY.ENTER) clearTimeout(player.hold);
-  }, true);
   document.addEventListener('visibilitychange', function () {
     if (document.hidden && player) player.video.pause();
   });
@@ -887,8 +892,27 @@ function startFrame() {
 // Reproductor propio: un <video> a pantalla completa. Intenta el servidor propio del sitio
 // (HLS 1080p) y, si no va, saca el MP4 de MP4Upload desde un iframe oculto (sin ver anuncios).
 var player = null;
+var playerCssReady = false;
+
+// La pagina real del sitio no trae el CSS del reproductor; se anade solo al abrirlo.
+function ensurePlayerCss() {
+  if (playerCssReady || !document.head) return;
+  playerCssReady = true;
+  var style = document.createElement('style');
+  style.textContent = '#tv-player{position:fixed;top:0;left:0;width:100vw;height:100vh;' +
+    'background:#000;z-index:2147483647}#tv-player video{width:100%;height:100%}' +
+    '#tv-hud{position:absolute;left:4%;right:4%;bottom:6%;padding:1vw 1.5vw;font-size:1.5vw;' +
+    'text-align:center;background:rgba(0,0,0,.75);border-radius:.6vw;color:#fff}';
+  document.head.appendChild(style);
+}
 
 function openPlayer(item, onClose) {
+  ensurePlayerCss();
+  // La web real puede tener un video de anuncio detras: se para para que no suene.
+  var others = document.getElementsByTagName('video');
+  for (var i = 0; i < others.length; i++) {
+    try { others[i].pause(); others[i].muted = true; } catch (e) {}
+  }
   var box = el('div', 'tv-player');
   var video = document.createElement('video');
   var hud = el('div', 'tv-hud');
@@ -917,6 +941,10 @@ function openPlayer(item, onClose) {
     showHud(playingLabel(p), false);
   }, false);
   video.addEventListener('ended', closePlayer);
+
+  // Al soltar OK se cancela el atajo de "mantener para abrir la ficha".
+  p.keyup = function (e) { if (e.keyCode === KEY.ENTER) clearTimeout(p.hold); };
+  document.addEventListener('keyup', p.keyup, true);
 
   showHud('Cargando…', true);
   fetchEpisode(item.slug, item.number, function (error, sources) {
@@ -1064,6 +1092,7 @@ function closePlayer() {
   clearTimeout(p.hudTimer);
   clearTimeout(p.startTimer);
   clearTimeout(p.hold);
+  if (p.keyup) document.removeEventListener('keyup', p.keyup, true);
   stopCapture(p);
   // Soltar la fuente libera el descodificador de la tele y corta la descarga.
   p.video.removeAttribute('src');
@@ -1145,7 +1174,7 @@ function drawSiteRing() {
   var ring = siteRing();
   if (!ring) return;
   var node = document.activeElement;
-  if (!node || node === document.body || node === document.documentElement) {
+  if (player || !node || node === document.body || node === document.documentElement) {
     ring.style.display = 'none';
     return;
   }
@@ -1190,7 +1219,7 @@ function followSiteFocus() {
   window.addEventListener('resize', drawSiteRing);
   // Imagenes y contenido que cargan tarde mueven lo seleccionado sin avisar.
   setInterval(function () {
-    if (document.activeElement && document.activeElement.tagName === 'IFRAME') focusSiteStart(0);
+    if (!player && document.activeElement && document.activeElement.tagName === 'IFRAME') focusSiteStart(0);
     drawSiteRing();
   }, 500);
 }
@@ -1214,7 +1243,33 @@ function moveSiteFocus(dir) {
   else if (dir === 'up' || dir === 'down') window.scrollBy(0, dir === 'up' ? -320 : 320);
 }
 
+// Un enlace a un episodio se reproduce aqui mismo, sin el reproductor con anuncios del sitio.
+function siteEpisode(node) {
+  if (!node || node.tagName !== 'A' || !node.href) return null;
+  var path;
+  try { path = new URL(node.href).pathname; } catch (e) { return null; }
+  return parseEpisodePath(path);
+}
+
+function openSiteEpisode(node, episode) {
+  var heading = document.querySelector('h1');
+  var title = cleanTitle(heading && heading.textContent) + ' · Episodio ' + episode.number;
+  openPlayer({ slug: episode.slug, number: episode.number, title: title }, function () {
+    if (node && node.parentNode && node.focus) {
+      node.focus();
+      drawSiteRing();
+    }
+    focusSiteStart(0);
+  });
+}
+
 function onSiteKey(e) {
+  if (player) {
+    e.preventDefault();
+    e.stopPropagation();
+    onPlayerKey(e.keyCode, e.repeat);
+    return;
+  }
   var code = e.keyCode;
   var active = document.activeElement;
   var typing = !!active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA');
@@ -1238,6 +1293,11 @@ function onSiteKey(e) {
     if (active && active !== document.body && active.click) {
       e.preventDefault();
       e.stopPropagation();
+      var episode = siteEpisode(active);
+      if (episode) {
+        openSiteEpisode(active, episode);
+        return;
+      }
       active.click();
       // Tras abrir otra pagina, deja algo seleccionado para seguir con el mando.
       setTimeout(function () { focusSiteStart(10); }, 800);
@@ -1253,7 +1313,8 @@ function startSite() {
     '#tv-ring{position:fixed;display:none;pointer-events:none;border:5px solid #ffb300;' +
     'border-radius:10px;box-sizing:border-box;box-shadow:0 0 0 2px #000,0 0 18px 4px rgba(255,179,0,.7);' +
     'z-index:2147483647}' +
-    'iframe[title^="Ads"],iframe[src*="adtng.com"],a[href*="adtng.com"],ins.adsbygoogle{display:none !important}';
+    'iframe[title^="Ads"],iframe[src*="adtng.com"],a[href*="adtng.com"],ins.adsbygoogle,' +
+    '.ts-im-container,.ts-im-video-wrapper{display:none !important}';
   (document.head || document.documentElement).appendChild(style);
   document.addEventListener('keydown', onSiteKey, true);
   followSiteFocus();
