@@ -12,7 +12,8 @@
     "MediaPause",
     "MediaStop",
     "MediaFastForward",
-    "MediaRewind"
+    "MediaRewind",
+    "ColorF3Blue"
   ],
   "files": [
     "dist"

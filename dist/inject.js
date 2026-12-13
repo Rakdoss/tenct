@@ -82,6 +82,11 @@ function coverUrl(id) {
   return n ? COVER_BASE + n + '.jpg' : '';
 }
 
+// Pagina real de la serie en el sitio: desde ahi se ve la ficha, los episodios y los comentarios.
+function seriesUrl(slug) {
+  return isSlug(slug) ? '/media/' + encodeURIComponent(slug) : '';
+}
+
 // El reproductor propio del sitio recibe .../play/<hash> y saca el HLS de .../m3u8/<hash>.
 function m3u8Url(embedUrl) {
   var m = HLS_EMBED.exec(String(embedUrl || ''));
@@ -293,7 +298,7 @@ function pickNext(current, rects, dir) {
 if (typeof module !== 'undefined') {
   module.exports = {
     ORIGIN_HOST: ORIGIN_HOST, unflatten: unflatten, decodeData: decodeData, toInt: toInt,
-    isSlug: isSlug, coverUrl: coverUrl, m3u8Url: m3u8Url, pickSource: pickSource,
+    isSlug: isSlug, coverUrl: coverUrl, seriesUrl: seriesUrl, m3u8Url: m3u8Url, pickSource: pickSource,
     isMediaUrl: isMediaUrl, resolveUrl: resolveUrl, bestVariant: bestVariant, parseServers: parseServers,
     parseLatestEpisodes: parseLatestEpisodes, parseMediaList: parseMediaList,
     parseCatalog: parseCatalog, parseSeries: parseSeries, formatTime: formatTime, pickNext: pickNext
@@ -373,7 +378,7 @@ function fetchEpisode(slug, number, done) {
 var KEY = {
   LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, ENTER: 13, BACK: 10009, ESC: 27,
   PLAYPAUSE: 10252, PLAY: 415, PAUSE: 19, STOP: 413, FF: 417, RW: 412,
-  IME_DONE: 65376, IME_CANCEL: 65385
+  BLUE: 406, IME_DONE: 65376, IME_CANCEL: 65385
 };
 var ARROWS = { 37: 'left', 38: 'up', 39: 'right', 40: 'down' };
 
@@ -924,7 +929,14 @@ function quality(p) {
 
 function playingLabel(p) {
   return (p.source ? p.source.name + ' · ' : '') + quality(p) +
-    '  ·  OK: pausa  ·  ◀▶ 10 s  ·  ⏪⏩ 60 s  ·  ▲▼ servidor  ·  Atrás: salir';
+    '  ·  OK: pausa  ·  ◀▶ 10 s  ·  ⏪⏩ 60 s  ·  ▲▼ servidor  ·  Azul: ficha  ·  Atrás: salir';
+}
+
+// Sale del reproductor y abre la ficha de la serie en la web (mismo origen).
+function openSite(p) {
+  var url = seriesUrl(p.item.slug);
+  if (!url) return showHud('No se puede abrir la ficha  ·  Atrás: volver', true);
+  window.location.href = url;
 }
 
 function startSource(p, index) {
@@ -1052,6 +1064,7 @@ function onPlayerKey(code) {
   if (code === KEY.BACK || code === KEY.STOP || code === KEY.ESC) return closePlayer();
   var p = player;
   if (!p || !p.source) return;
+  if (code === KEY.BLUE) return openSite(p);
   var v = p.video;
   if (code === KEY.ENTER || code === KEY.PLAYPAUSE) {
     if (v.paused) v.play();
